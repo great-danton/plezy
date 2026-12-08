@@ -17,7 +17,7 @@ jobs:
       FLUTTER_VERSION: "3.47.1"
       ENGINE_VERSION: "3.47.1"
       ENGINE_SHA256: "1cc6e4f1441ea2288512036f46589057eb54228732a27baf2e1419354d173c7c"
-      TRUSTED_BUILD_CACHE_VERSION: trusted-tvos-v1
+      TRUSTED_BUILD_CACHE_VERSION: trusted-tvos-v2
 
     steps:
       - name: Checkout Plezy
