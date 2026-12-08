@@ -30,17 +30,13 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
-          channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-          pub-cache: true
-          cache-key: "tvos-v2-flutter-:os:-:channel:-:version:-:arch:-:hash:"
-          pub-cache-key: "tvos-v2-pub-${{ runner.os }}-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}"
+          cache-key: "tvos-v3-flutter-:os:-:channel:-:version:-:arch:-:hash:"
+          pub-cache-key: "tvos-v3-pub-:os:-:arch:-:version:-:hash:"
 
-      - name: Install Flutter dependencies
-        run: |
-          flutter pub get --enforce-lockfile --no-example
-          flutter precache --ios
+      - name: Install Dart dependencies
+        run: flutter pub get --enforce-lockfile --no-example
 
       - name: Download and verify tvOS engine
         env:
@@ -74,16 +70,10 @@ jobs:
           FLUTTER_ROOT=$FLUTTER_ROOT
           FLUTTER_APPLICATION_PATH=$GITHUB_WORKSPACE
           FLUTTER_LOCAL_ENGINE=$FLUTTER_LOCAL_ENGINE
-          FLUTTER_TARGET=lib/main.dart
-          FLUTTER_BUILD_DIR=build
           FLUTTER_BUILD_NAME=$BUILD_NAME
           FLUTTER_BUILD_NUMBER=${BUILD_NUMBER:-1}
-          PACKAGE_CONFIG=$GITHUB_WORKSPACE/.dart_tool/package_config.json
-          TVOS_DEPLOYMENT_TARGET=15.0
-          COCOAPODS_PARALLEL_CODE_SIGN=true
           EOF
 
-          ruby tvos/scripts/wire_plugins.rb
           pod install --project-directory=tvos
 
       - name: Build unsigned tvOS archive
@@ -113,11 +103,11 @@ jobs:
 
           test -s "$ASSETS/icudtl.dat"
 
-          # Verify device architecture.
+          # Verify ARM64 device binaries.
           lipo "$FRAMEWORKS/App.framework/App" -verify_arch arm64
           lipo "$FRAMEWORKS/Flutter.framework/Flutter" -verify_arch arm64
 
-          # Read the actual compiled application version.
+          # Read compiled application version.
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
           BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
 
@@ -126,16 +116,17 @@ jobs:
 
           # Package for external signing.
           STAGING="$RUNNER_TEMP/plezy-ipa"
+          IPA="$GITHUB_WORKSPACE/plezy-tvos-$VERSION.ipa"
+
           mkdir -p "$STAGING/Payload"
           ditto "$APP" "$STAGING/Payload/Runner.app"
 
           (
             cd "$STAGING"
-            ditto -c -k --sequesterRsrc --keepParent Payload \
-              "$GITHUB_WORKSPACE/plezy-tvos-$VERSION.ipa"
+            ditto -c -k --sequesterRsrc --keepParent Payload "$IPA"
           )
 
-          unzip -tq "plezy-tvos-$VERSION.ipa"
+          unzip -tq "$IPA"
 
       - name: Upload tvOS IPA
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
