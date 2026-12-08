@@ -13,11 +13,13 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
 
+    defaults:
+      run:
+        shell: bash
+
     env:
       FLUTTER_VERSION: "3.47.1"
-      ENGINE_VERSION: "3.47.1"
       ENGINE_SHA256: "1cc6e4f1441ea2288512036f46589057eb54228732a27baf2e1419354d173c7c"
-      TRUSTED_BUILD_CACHE_VERSION: trusted-tvos-v1
 
     steps:
       - name: Checkout Plezy
@@ -25,128 +27,42 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Read app version
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import re
-          from pathlib import Path
-
-          text = Path("pubspec.yaml").read_text()
-          match = re.search(r"(?m)^version:\s*['\"]?([^'\"\s#]+)", text)
-
-          if not match:
-              raise SystemExit("Could not read version from pubspec.yaml")
-
-          version = match.group(1)
-          parts = version.split("+", 1)
-
-          print(f"build_name={parts[0]}")
-          print(f"build_number={parts[1] if len(parts) > 1 else '1'}")
-          PY
-
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
-          channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-          cache-key: "${{ env.TRUSTED_BUILD_CACHE_VERSION }}-flutter-:os:-:channel:-:version:-:arch:-:hash:"
-          pub-cache: false
-
-      - name: Cache Pub dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.pub-cache
-          key: ${{ env.TRUSTED_BUILD_CACHE_VERSION }}-${{ runner.os }}-${{ runner.arch }}-pub-${{ hashFiles('pubspec.yaml', 'pubspec.lock') }}
-
-      - name: Cache CocoaPods
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            tvos/Pods
-            ~/Library/Caches/CocoaPods
-            ~/.cocoapods
-          key: ${{ env.TRUSTED_BUILD_CACHE_VERSION }}-${{ runner.os }}-tvos-pods-${{ hashFiles('tvos/Podfile.lock') }}
+          cache-key: "tvos-v3-flutter-:os:-:channel:-:version:-:arch:-:hash:"
+          pub-cache-key: "tvos-v3-pub-:os:-:arch:-:version:-:hash:"
 
       - name: Install Dart dependencies
-        run: flutter pub get --no-example
-
-      - name: Prepare Flutter host tools
-        run: flutter precache --ios
+        run: flutter pub get --enforce-lockfile --no-example
 
       - name: Download and verify tvOS engine
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
-          set -euo pipefail
+          ENGINE="$RUNNER_TEMP/plezy-engine"
+          ARCHIVE="flutter-tvos-${FLUTTER_VERSION}.tar.gz"
 
-          ENGINE_DIR="$RUNNER_TEMP/plezy-engine"
-          ARCHIVE="$ENGINE_DIR/flutter-tvos-${ENGINE_VERSION}.tar.gz"
+          mkdir -p "$ENGINE"
 
-          mkdir -p "$ENGINE_DIR"
-
-          gh release download "v${ENGINE_VERSION}" \
+          gh release download "v${FLUTTER_VERSION}" \
             --repo edde746/flutter-plezy \
-            --pattern "flutter-tvos-${ENGINE_VERSION}.tar.gz" \
-            --dir "$ENGINE_DIR"
+            --pattern "$ARCHIVE" \
+            --dir "$ENGINE"
 
-          if [[ ! -f "$ARCHIVE" ]]; then
-            echo "::error::Engine release archive was not downloaded."
-            exit 1
-          fi
+          echo "$ENGINE_SHA256  $ENGINE/$ARCHIVE" | shasum -a 256 -c -
 
-          echo "${ENGINE_SHA256}  ${ARCHIVE}" | shasum -a 256 -c -
+          tar -xzf "$ENGINE/$ARCHIVE" -C "$ENGINE"
+          rm "$ENGINE/$ARCHIVE"
 
-          mkdir -p "$ENGINE_DIR/extracted"
-          tar -xzf "$ARCHIVE" -C "$ENGINE_DIR/extracted"
+          echo "FLUTTER_LOCAL_ENGINE=$ENGINE" >> "$GITHUB_ENV"
 
-          ENGINE_ROOT="$ENGINE_DIR/extracted"
-
-          if [[ ! -d "$ENGINE_ROOT/out/host_release" ||
-                ! -d "$ENGINE_ROOT/out/tvos_release" ]]; then
-            echo "::error::Expected out/host_release and out/tvos_release."
-            find "$ENGINE_ROOT" -maxdepth 5 -print | sort
-            exit 1
-          fi
-
-          echo "FLUTTER_LOCAL_ENGINE=$ENGINE_ROOT" >> "$GITHUB_ENV"
-
-      - name: Verify engine and Dart toolchain
-        shell: bash
+      - name: Configure tvOS
         run: |
-          set -euo pipefail
-
-          ENGINE="$FLUTTER_LOCAL_ENGINE"
-
-          echo "===== Flutter SDK ====="
-          flutter --version
-
-          echo "===== Engine Dart runtime ====="
-          if [[ -x "$ENGINE/out/host_release/dart-sdk/bin/dartaotruntime" ]]; then
-            "$ENGINE/out/host_release/dart-sdk/bin/dartaotruntime" --version
-          else
-            echo "No bundled dartaotruntime; relying on the Flutter SDK runtime."
-          fi
-
-          echo "===== Host patched SDK ====="
-          test -d "$ENGINE/out/host_release/flutter_patched_sdk"
-
-          echo "===== tvOS Flutter framework ====="
-          test -f "$ENGINE/out/tvos_release/Flutter.framework/Flutter"
-
-          echo "===== tvOS AOT compiler ====="
-          test -x "$ENGINE/out/tvos_release/artifacts_arm64/gen_snapshot_arm64"
-          "$ENGINE/out/tvos_release/artifacts_arm64/gen_snapshot_arm64" --version
-
-      - name: Generate tvOS Flutter configuration
-        shell: bash
-        run: |
-          set -euo pipefail
+          VERSION=$(ruby -ryaml -e 'puts YAML.load_file("pubspec.yaml").fetch("version")')
+          IFS=+ read -r BUILD_NAME BUILD_NUMBER <<< "$VERSION"
 
           mkdir -p tvos/Flutter
 
@@ -154,26 +70,14 @@ jobs:
           FLUTTER_ROOT=$FLUTTER_ROOT
           FLUTTER_APPLICATION_PATH=$GITHUB_WORKSPACE
           FLUTTER_LOCAL_ENGINE=$FLUTTER_LOCAL_ENGINE
-          FLUTTER_TARGET=lib/main.dart
-          FLUTTER_BUILD_DIR=build
-          FLUTTER_BUILD_NAME=${{ steps.version.outputs.build_name }}
-          FLUTTER_BUILD_NUMBER=${{ steps.version.outputs.build_number }}
-          PACKAGE_CONFIG=$GITHUB_WORKSPACE/.dart_tool/package_config.json
-          TVOS_DEPLOYMENT_TARGET=15.0
-          COCOAPODS_PARALLEL_CODE_SIGN=true
+          FLUTTER_BUILD_NAME=$BUILD_NAME
+          FLUTTER_BUILD_NUMBER=${BUILD_NUMBER:-1}
           EOF
 
-      - name: Wire tvOS plugin implementations
-        run: ruby tvos/scripts/wire_plugins.rb
+          pod install --project-directory=tvos
 
-      - name: Install CocoaPods
-        run: pod install --project-directory=tvos
-
-      - name: Build tvOS archive without signing
-        shell: bash
+      - name: Build unsigned tvOS archive
         run: |
-          set -euo pipefail
-
           xcodebuild \
             -workspace tvos/Runner.xcworkspace \
             -scheme Runner \
@@ -182,88 +86,37 @@ jobs:
             -destination 'generic/platform=tvOS' \
             -archivePath "$GITHUB_WORKSPACE/build/tvos/Plezy.xcarchive" \
             CODE_SIGNING_ALLOWED=NO \
-            archive 2>&1 | tee "$RUNNER_TEMP/tvos-xcodebuild.log"
+            archive
 
-      - name: Ensure ICU data is present
-        shell: bash
+      - name: Verify and package IPA
+        id: package
         run: |
-          set -euo pipefail
-
-          ENGINE="$FLUTTER_LOCAL_ENGINE"
           APP="$GITHUB_WORKSPACE/build/tvos/Plezy.xcarchive/Products/Applications/Runner.app"
-          ASSETS="$APP/Frameworks/App.framework/flutter_assets"
-          ICU_SOURCE="$ENGINE/out/tvos_release/Flutter.framework/icudtl.dat"
+          FRAMEWORKS="$APP/Frameworks"
+          ASSETS="$FRAMEWORKS/App.framework/flutter_assets"
 
-          test -d "$APP"
-          test -d "$ASSETS"
-
-          if [[ ! -f "$ASSETS/icudtl.dat" ]]; then
-            if [[ ! -s "$ICU_SOURCE" ]]; then
-              echo "::error::icudtl.dat is missing from app assets and engine framework."
-              find "$ENGINE/out/tvos_release" -name icudtl.dat -print
-              exit 1
-            fi
-
-            cp "$ICU_SOURCE" "$ASSETS/icudtl.dat"
+          # Ensure ICU data is available at runtime.
+          if [[ ! -s "$ASSETS/icudtl.dat" ]]; then
+            cp "$FLUTTER_LOCAL_ENGINE/out/tvos_release/Flutter.framework/icudtl.dat" \
+              "$ASSETS/icudtl.dat"
           fi
 
           test -s "$ASSETS/icudtl.dat"
-          echo "ICU data verified."
 
-      - name: Verify archive and ARM64 binaries
-        shell: bash
-        run: |
-          set -euo pipefail
+          # Verify ARM64 device binaries.
+          lipo "$FRAMEWORKS/App.framework/App" -verify_arch arm64
+          lipo "$FRAMEWORKS/Flutter.framework/Flutter" -verify_arch arm64
 
-          APP="$GITHUB_WORKSPACE/build/tvos/Plezy.xcarchive/Products/Applications/Runner.app"
-          ASSETS="$APP/Frameworks/App.framework/flutter_assets"
-          APP_BINARY="$APP/Frameworks/App.framework/App"
-          ENGINE_BINARY="$APP/Frameworks/Flutter.framework/Flutter"
+          # Read compiled application version.
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
 
-          test -f "$APP/Info.plist"
-          test -f "$APP_BINARY"
-          test -f "$ENGINE_BINARY"
-          test -d "$ASSETS"
-          test -s "$ASSETS/icudtl.dat"
+          echo "Plezy $VERSION ($BUILD)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-          echo "===== App identity ====="
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
-
-          echo "===== App executable ====="
-          file "$APP_BINARY"
-          lipo "$APP_BINARY" -verify_arch arm64
-          lipo -info "$APP_BINARY"
-          
-          echo "===== Flutter engine ====="
-          file "$ENGINE_BINARY"
-          lipo "$ENGINE_BINARY" -verify_arch arm64
-          lipo -info "$ENGINE_BINARY"
-
-          echo "===== Flutter assets ====="
-          ls -lah "$ASSETS"
-
-          echo "===== Minimum OS versions ====="
-          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' \
-            "$APP/Frameworks/Flutter.framework/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' \
-            "$APP/Frameworks/App.framework/Info.plist"
-
-          echo "===== AOT and compiler diagnostics ====="
-          grep -Ei \
-            'error:|gen_snapshot|Compiling AOT|Compiling Assembly|Linking app|ERROR:' \
-            "$RUNNER_TEMP/tvos-xcodebuild.log" | tail -80 || true
-
-      - name: Package IPA for signing
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          APP="$GITHUB_WORKSPACE/build/tvos/Plezy.xcarchive/Products/Applications/Runner.app"
-          STAGING="$RUNNER_TEMP/plezy-tvos-ipa"
-          IPA="$GITHUB_WORKSPACE/plezy-tvos-${{ steps.version.outputs.build_name }}.ipa"
+          # Package for external signing.
+          STAGING="$RUNNER_TEMP/plezy-ipa"
+          IPA="$GITHUB_WORKSPACE/plezy-tvos-$VERSION.ipa"
 
           mkdir -p "$STAGING/Payload"
           ditto "$APP" "$STAGING/Payload/Runner.app"
@@ -273,14 +126,13 @@ jobs:
             ditto -c -k --sequesterRsrc --keepParent Payload "$IPA"
           )
 
-          test -s "$IPA"
-          unzip -l "$IPA" > "$RUNNER_TEMP/ipa-contents.txt"
-          sed -n '1,60p' "$RUNNER_TEMP/ipa-contents.txt"
+          unzip -tq "$IPA"
 
       - name: Upload tvOS IPA
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: plezy-tvos-${{ steps.version.outputs.build_name }}
-          path: plezy-tvos-${{ steps.version.outputs.build_name }}.ipa
+          name: plezy-tvos-${{ steps.package.outputs.version }}
+          path: plezy-tvos-${{ steps.package.outputs.version }}.ipa
+          compression-level: 0
           if-no-files-found: error
           retention-days: 14
